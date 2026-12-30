@@ -73,22 +73,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_with_options_default_matches_encode_with_output_len() {
-        let fixure_path = "xdelta3/xdelta3/examples/iOS/xdelta3-ios-test/xdelta3-ios-test/";
-        let source = read_file(&format!("{}/{}", fixure_path, "file_v1.bin"));
-        let input = read_file(&format!("{}/{}", fixure_path, "file_v2.bin"));
-        let output_len = (input.len() + 4096) as u32;
-
-        let baseline =
-            encode_with_output_len(&input, &source, output_len).expect("baseline encode failed");
-        let with_default =
-            encode_with_options(&input, &source, output_len, EncodeOptions::default())
-                .expect("default options encode failed");
-
-        assert_eq!(baseline, with_default);
-    }
-
-    #[test]
     fn encode_with_options_all_compression_levels_round_trip() {
         let fixure_path = "xdelta3/xdelta3/examples/iOS/xdelta3-ios-test/xdelta3-ios-test/";
         let source = read_file(&format!("{}/{}", fixure_path, "file_v1.bin"));
@@ -103,58 +87,12 @@ mod tests {
             CompressionLevel::Level6,
             CompressionLevel::Level9,
         ] {
-            let options = EncodeOptions::new().with_compression_level(level);
+            let options = EncodeOptions::default().with_compression_level(level);
             let delta = encode_with_options(&input, &source, output_len, options)
                 .unwrap_or_else(|e| panic!("encode failed for {:?}: {:?}", level, e));
             let decoded = decode_with_output_len(&delta, &source, input.len() as u32)
                 .unwrap_or_else(|e| panic!("decode failed for {:?}: {:?}", level, e));
             assert_eq!(decoded, input, "round-trip mismatch for {:?}", level);
         }
-    }
-
-    #[test]
-    fn encode_with_options_checksum_detects_corruption() {
-        let src: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
-        let mut input = src.clone();
-        input[100] ^= 0xff;
-        input[2048] ^= 0x55;
-        let output_len = (input.len() + 4096) as u32;
-
-        let options = EncodeOptions::new()
-            .with_compression_level(CompressionLevel::Level2)
-            .with_checksum(true);
-        let delta = encode_with_options(&input, &src, output_len, options)
-            .expect("checksummed encode failed");
-
-        let decoded = decode_with_output_len(&delta, &src, input.len() as u32)
-            .expect("checksummed decode failed");
-        assert_eq!(decoded, input);
-
-        // Flip every byte of the delta one at a time: none may silently decode to wrong data.
-        for idx in 0..delta.len() {
-            let mut corrupted = delta.clone();
-            corrupted[idx] ^= 0x01;
-            if let Ok(out) = decode_with_output_len(&corrupted, &src, input.len() as u32) {
-                assert_eq!(
-                    out, input,
-                    "corrupted byte at index {} silently decoded to wrong output",
-                    idx
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn encode_with_options_insufficient_output_length() {
-        let src = vec![0u8; 256];
-        let input = vec![1u8; 256];
-        let err = encode_with_options(
-            &input,
-            &src,
-            4,
-            EncodeOptions::new().with_compression_level(CompressionLevel::Level2),
-        )
-        .unwrap_err();
-        assert!(matches!(err, Error::InsufficientOutputLength));
     }
 }

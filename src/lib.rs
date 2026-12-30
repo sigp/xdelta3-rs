@@ -10,8 +10,7 @@
 //!
 //! You can find out how to use this crate in this documentation and you can also consult the tests in the `test/` folder
 //! to see it in action (how to generate and patch two files!)
-use libc::{c_int, c_uint};
-use std::convert::TryFrom;
+use libc::c_uint;
 use std::ffi::CStr;
 
 #[cfg(feature = "stream")]
@@ -31,9 +30,6 @@ pub enum Error {
         error_code: i32,
     },
     InsufficientOutputLength,
-    InputTooLarge {
-        length: usize,
-    },
     OutOfBounds {
         expected_length: u32,
         actual_length: u32,
@@ -50,9 +46,6 @@ impl std::fmt::Debug for Error {
             Self::InsufficientOutputLength => {
                 write!(f, "InsufficientOutputLength")
             }
-            Self::InputTooLarge { length } => {
-                write!(f, "InputTooLarge: {} > {}", length, c_uint::MAX)
-            }
             Self::OutOfBounds {
                 expected_length,
                 actual_length,
@@ -66,9 +59,10 @@ impl std::fmt::Debug for Error {
 /// Compression level passed to `xd3_encode_memory`.
 ///
 /// Mirrors xdelta3's `XD3_COMPLEVEL_*` flags.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CompressionLevel {
     /// xdelta3's built-in default (equivalent to `Level6`).
+    #[default]
     Default,
     /// `XD3_COMPLEVEL_1` (fastest).
     Level1,
@@ -78,68 +72,21 @@ pub enum CompressionLevel {
     Level3,
     /// `XD3_COMPLEVEL_6`.
     Level6,
-    /// `XD3_COMPLEVEL_9` (slowest, highest compression ratio).
+    /// `XD3_COMPLEVEL_9` (slowest, highest compression effort).
     Level9,
 }
 
-impl Default for CompressionLevel {
-    fn default() -> Self {
-        Self::Default
-    }
-}
-
-impl CompressionLevel {
-    fn to_flags(self) -> c_int {
-        match self {
-            Self::Default => 0,
-            Self::Level1 => binding::xd3_flags::XD3_COMPLEVEL_1 as c_int,
-            Self::Level2 => binding::xd3_flags::XD3_COMPLEVEL_2 as c_int,
-            Self::Level3 => binding::xd3_flags::XD3_COMPLEVEL_3 as c_int,
-            Self::Level6 => binding::xd3_flags::XD3_COMPLEVEL_6 as c_int,
-            Self::Level9 => binding::xd3_flags::XD3_COMPLEVEL_9 as c_int,
-        }
-    }
-}
-
-/// Options controlling [`encode_with_options`].
-///
-/// [`EncodeOptions::default()`] produces the exact same flags (`0`) as
-/// [`encode_with_output_len`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Options for [`encode_with_options`]. Defaults to xdelta3's built-in settings.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct EncodeOptions {
-    /// Compression level (`XD3_COMPLEVEL_*`).
     pub compression_level: CompressionLevel,
-    /// Enable VCDIFF Adler-32 window checksums (`XD3_ADLER32`).
-    ///
-    /// When enabled, [`decode`] and [`decode_with_output_len`] verify the
-    /// checksum automatically and reject corrupted deltas.
-    pub checksum: bool,
 }
 
 impl EncodeOptions {
-    /// Creates default encoding options (xdelta3 default level, checksum disabled).
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the compression level.
     pub fn with_compression_level(mut self, level: CompressionLevel) -> Self {
         self.compression_level = level;
         self
-    }
-
-    /// Enables or disables VCDIFF Adler-32 window checksums (`XD3_ADLER32`).
-    pub fn with_checksum(mut self, checksum: bool) -> Self {
-        self.checksum = checksum;
-        self
-    }
-
-    fn to_flags(self) -> c_int {
-        let mut flags = self.compression_level.to_flags();
-        if self.checksum {
-            flags |= binding::xd3_flags::XD3_ADLER32 as c_int;
-        }
-        flags
     }
 }
 
@@ -171,15 +118,7 @@ impl EncodeOptions {
 /// But don't worry, if your data is large enough and kind of similar between each other (usually the case
 /// for software updates or ROM patches), the patch data should be only a fraction of your updated file.
 pub fn encode(input: &[u8], src: &[u8]) -> Result<Vec<u8>, Error> {
-    let output_len = input
-        .len()
-        .checked_add(src.len())
-        .and_then(|n| n.checked_mul(2))
-        .and_then(|n| u32::try_from(n).ok())
-        .ok_or(Error::InputTooLarge {
-            length: input.len().saturating_add(src.len()),
-        })?;
-    encode_with_output_len(input, src, output_len)
+    encode_with_output_len(input, src, (input.len() + src.len()) as u32 * 2)
 }
 
 pub fn encode_with_output_len(
@@ -198,11 +137,18 @@ pub fn encode_with_options(
     output_buffer_len: u32,
     options: EncodeOptions,
 ) -> Result<Vec<u8>, Error> {
-    let input_len = c_uint::try_from(input.len()).map_err(|_| Error::InputTooLarge {
-        length: input.len(),
-    })?;
-    let src_len =
-        c_uint::try_from(src.len()).map_err(|_| Error::InputTooLarge { length: src.len() })?;
+    use binding::xd3_flags;
+    let flags = match options.compression_level {
+        CompressionLevel::Default => 0,
+        CompressionLevel::Level1 => xd3_flags::XD3_COMPLEVEL_1 as libc::c_int,
+        CompressionLevel::Level2 => xd3_flags::XD3_COMPLEVEL_2 as libc::c_int,
+        CompressionLevel::Level3 => xd3_flags::XD3_COMPLEVEL_3 as libc::c_int,
+        CompressionLevel::Level6 => xd3_flags::XD3_COMPLEVEL_6 as libc::c_int,
+        CompressionLevel::Level9 => xd3_flags::XD3_COMPLEVEL_9 as libc::c_int,
+    };
+
+    let input_len = input.len() as c_uint;
+    let src_len = src.len() as c_uint;
     let mut avail_output = 0 as c_uint;
     let mut output = Vec::with_capacity(output_buffer_len as usize);
     let error_code = unsafe {
@@ -214,7 +160,7 @@ pub fn encode_with_options(
             output.as_mut_ptr(),
             &mut avail_output,
             output_buffer_len,
-            options.to_flags(),
+            flags,
         )
     };
     if error_code == 0 {
@@ -260,15 +206,7 @@ pub fn encode_with_options(
 /// }
 /// ```
 pub fn decode(input: &[u8], src: &[u8]) -> Result<Vec<u8>, Error> {
-    let output_len = input
-        .len()
-        .checked_add(src.len())
-        .and_then(|n| n.checked_mul(2))
-        .and_then(|n| u32::try_from(n).ok())
-        .ok_or(Error::InputTooLarge {
-            length: input.len().saturating_add(src.len()),
-        })?;
-    decode_with_output_len(input, src, output_len)
+    decode_with_output_len(input, src, (input.len() + src.len()) as u32 * 2)
 }
 
 pub fn decode_with_output_len(
@@ -276,11 +214,8 @@ pub fn decode_with_output_len(
     src: &[u8],
     output_buffer_len: u32,
 ) -> Result<Vec<u8>, Error> {
-    let input_len = c_uint::try_from(input.len()).map_err(|_| Error::InputTooLarge {
-        length: input.len(),
-    })?;
-    let src_len =
-        c_uint::try_from(src.len()).map_err(|_| Error::InputTooLarge { length: src.len() })?;
+    let input_len = input.len() as c_uint;
+    let src_len = src.len() as c_uint;
     let mut avail_output = 0 as c_uint;
     let mut output = Vec::with_capacity(output_buffer_len as usize);
     let error_code = unsafe {

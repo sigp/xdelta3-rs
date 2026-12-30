@@ -71,4 +71,28 @@ mod tests {
         let patch_async = encode2(&input, &source).expect("failed to encode");
         assert_eq!(input, check_decode(&patch_async, &source));
     }
+
+    #[test]
+    fn encode_with_options_all_compression_levels_round_trip() {
+        let fixure_path = "xdelta3/xdelta3/examples/iOS/xdelta3-ios-test/xdelta3-ios-test/";
+        let source = read_file(&format!("{}/{}", fixure_path, "file_v1.bin"));
+        let input = read_file(&format!("{}/{}", fixure_path, "file_v2.bin"));
+        let output_len = (input.len() + 4096) as u32;
+
+        for level in [
+            CompressionLevel::Default,
+            CompressionLevel::Level1,
+            CompressionLevel::Level2,
+            CompressionLevel::Level3,
+            CompressionLevel::Level6,
+            CompressionLevel::Level9,
+        ] {
+            let options = EncodeOptions::default().with_compression_level(level);
+            let delta = encode_with_options(&input, &source, output_len, options)
+                .unwrap_or_else(|e| panic!("encode failed for {:?}: {:?}", level, e));
+            let decoded = decode_with_output_len(&delta, &source, input.len() as u32)
+                .unwrap_or_else(|e| panic!("decode failed for {:?}: {:?}", level, e));
+            assert_eq!(decoded, input, "round-trip mismatch for {:?}", level);
+        }
+    }
 }

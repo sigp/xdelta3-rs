@@ -56,6 +56,40 @@ impl std::fmt::Debug for Error {
     }
 }
 
+/// Compression level passed to `xd3_encode_memory`.
+///
+/// Mirrors xdelta3's `XD3_COMPLEVEL_*` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompressionLevel {
+    /// xdelta3's built-in default (equivalent to `Level6`).
+    #[default]
+    Default,
+    /// `XD3_COMPLEVEL_1` (fastest).
+    Level1,
+    /// `XD3_COMPLEVEL_2`.
+    Level2,
+    /// `XD3_COMPLEVEL_3`.
+    Level3,
+    /// `XD3_COMPLEVEL_6`.
+    Level6,
+    /// `XD3_COMPLEVEL_9` (slowest, highest compression effort).
+    Level9,
+}
+
+/// Options for [`encode_with_options`]. Defaults to xdelta3's built-in settings.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct EncodeOptions {
+    pub compression_level: CompressionLevel,
+}
+
+impl EncodeOptions {
+    pub fn with_compression_level(mut self, level: CompressionLevel) -> Self {
+        self.compression_level = level;
+        self
+    }
+}
+
 /// Function to generate the difference data
 ///
 /// This function is used to generate the difference data.
@@ -92,6 +126,27 @@ pub fn encode_with_output_len(
     src: &[u8],
     output_buffer_len: u32,
 ) -> Result<Vec<u8>, Error> {
+    encode_with_options(input, src, output_buffer_len, EncodeOptions::default())
+}
+
+/// Encodes the VCDIFF delta from `src` to `input` into a buffer of at most
+/// `output_buffer_len` bytes using the given [`EncodeOptions`].
+pub fn encode_with_options(
+    input: &[u8],
+    src: &[u8],
+    output_buffer_len: u32,
+    options: EncodeOptions,
+) -> Result<Vec<u8>, Error> {
+    use binding::xd3_flags;
+    let flags = match options.compression_level {
+        CompressionLevel::Default => 0,
+        CompressionLevel::Level1 => xd3_flags::XD3_COMPLEVEL_1 as libc::c_int,
+        CompressionLevel::Level2 => xd3_flags::XD3_COMPLEVEL_2 as libc::c_int,
+        CompressionLevel::Level3 => xd3_flags::XD3_COMPLEVEL_3 as libc::c_int,
+        CompressionLevel::Level6 => xd3_flags::XD3_COMPLEVEL_6 as libc::c_int,
+        CompressionLevel::Level9 => xd3_flags::XD3_COMPLEVEL_9 as libc::c_int,
+    };
+
     let input_len = input.len() as c_uint;
     let src_len = src.len() as c_uint;
     let mut avail_output = 0 as c_uint;
@@ -105,7 +160,7 @@ pub fn encode_with_output_len(
             output.as_mut_ptr(),
             &mut avail_output,
             output_buffer_len,
-            0,
+            flags,
         )
     };
     if error_code == 0 {
